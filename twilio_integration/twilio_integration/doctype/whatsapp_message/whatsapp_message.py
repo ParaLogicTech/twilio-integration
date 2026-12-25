@@ -889,25 +889,17 @@ def send_whatsapp_message(message_doc, auto_commit=True, now=False):
 			frappe.db.rollback()
 		return
 
-	# they can be blocked after the message was queued
-	if get_blocked_recipients(
-		[message_doc.to],
-		"WhatsApp",
-		message_doc.reference_doctype,
-		message_doc.reference_name,
-		party_doctype=message_doc.party_doctype,
-		party=message_doc.party,
-	):
-		message_doc.db_set({"status": "Failed", "error": _("Do Not Contact")}, commit=auto_commit)
-		if message_doc.communication:
-			frappe.get_doc('Communication', message_doc.communication).set_delivery_status(commit=auto_commit)
-		return
-
 	message_doc.db_set("status", "Sending", commit=auto_commit)
 	if message_doc.communication:
 		frappe.get_doc('Communication', message_doc.communication).set_delivery_status(commit=auto_commit)
 
 	try:
+		if is_blocked(message_doc):
+			message_doc.db_set({"status": "Failed", "error": _("Do Not Contact")}, commit=auto_commit)
+			if message_doc.communication:
+				frappe.get_doc('Communication', message_doc.communication).set_delivery_status(commit=auto_commit)
+			return
+
 		doc = get_doc_for_notification_triggers(message_doc.reference_doctype, message_doc.reference_name)
 		run_before_send_method(
 			doc,
@@ -972,6 +964,18 @@ def send_whatsapp_message(message_doc, auto_commit=True, now=False):
 				reference_doctype="WhatsApp Message",
 				reference_name=message_doc.name
 			)
+
+
+def is_blocked(message_doc):
+	"""Recipients can be blocked after the message was queued"""
+	return bool(get_blocked_recipients(
+		[message_doc.to.replace("whatsapp:", "")],
+		"WhatsApp",
+		message_doc.reference_doctype,
+		message_doc.reference_name,
+		party_doctype=message_doc.party_doctype,
+		party=message_doc.party,
+	))
 
 
 def flush_incoming_media_queue(from_test=False):
