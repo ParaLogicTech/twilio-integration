@@ -4,6 +4,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils.blocked_recipients import add_blocked_recipients_comment, get_blocked_recipients
 from frappe.utils.password import get_decrypted_password
 from frappe.utils import get_site_url, convert_utc_to_system_timezone, time_diff, now_datetime, cint
 from frappe.utils.response import build_response
@@ -107,6 +108,23 @@ class WhatsAppMessage(Document):
 			receiver_list = json.loads(receiver_list)
 			if not isinstance(receiver_list, list):
 				receiver_list = [receiver_list]
+
+		blocked = get_blocked_recipients(
+			receiver_list, "WhatsApp", reference_doctype, reference_name, party_doctype=party_doctype, party=party
+		)
+		if blocked:
+			receiver_list = [r for r in receiver_list if r not in blocked]
+			if automated:
+				add_blocked_recipients_comment(blocked, "WhatsApp", reference_doctype, reference_name)
+			else:
+				frappe.msgprint(
+					_("WhatsApp not sent to the following numbers (do not contact):<br>{0}").format("<br>".join(blocked)),
+					raise_exception=not receiver_list,
+					indicator="orange",
+				)
+
+			if not receiver_list:
+				return
 
 		communication = cls.create_outgoing_communication(
 			receiver_list=receiver_list,
@@ -876,6 +894,12 @@ def send_whatsapp_message(message_doc, auto_commit=True, now=False):
 		frappe.get_doc('Communication', message_doc.communication).set_delivery_status(commit=auto_commit)
 
 	try:
+		if is_blocked(message_doc):
+			message_doc.db_set({"status": "Failed", "error": _("Do Not Contact")}, commit=auto_commit)
+			if message_doc.communication:
+				frappe.get_doc('Communication', message_doc.communication).set_delivery_status(commit=auto_commit)
+			return
+
 		doc = get_doc_for_notification_triggers(message_doc.reference_doctype, message_doc.reference_name)
 		run_before_send_method(
 			doc,
@@ -940,6 +964,18 @@ def send_whatsapp_message(message_doc, auto_commit=True, now=False):
 				reference_doctype="WhatsApp Message",
 				reference_name=message_doc.name
 			)
+
+
+def is_blocked(message_doc):
+	"""Recipients can be blocked after the message was queued"""
+	return bool(get_blocked_recipients(
+		[message_doc.to.replace("whatsapp:", "")],
+		"WhatsApp",
+		message_doc.reference_doctype,
+		message_doc.reference_name,
+		party_doctype=message_doc.party_doctype,
+		party=message_doc.party,
+	))
 
 
 def flush_incoming_media_queue(from_test=False):
